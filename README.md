@@ -57,6 +57,16 @@ Doble clic en **`Desinstalar.bat`**. Recupera el código oficial, que se guardó
 
 Desactivar el mod en WheelWizard solo quita los videos: **para jugar online hay que desinstalar**.
 
+### Recuperar los videos después de desinstalar
+
+No hace falta volver a grabarlos. **Antes** de reinstalar el mod:
+
+1. Cierra el juego y WheelWizard.
+2. Pulsa `Windows + R`, escribe `%APPDATA%\CT-MKWII` y pulsa Intro.
+3. Entra en `backups` y busca la carpeta `Track Previews` con la fecha en que desinstalaste, por ejemplo `Track Previews 2026-12-29 144021`.
+4. Muévela a la carpeta `Mods` y cámbiale el nombre a `Track Previews`, sin la fecha.
+5. Doble clic en **`Instalar.bat`**. Conserva los videos y fotos que ya haya.
+
 ## Preguntas frecuentes
 
 **¿Y si Retro Rewind se actualiza?** La actualización reemplaza el código del mod y los videos dejan de verse. El instalador se niega a tocar otra versión: hace falta adaptar el mod.
