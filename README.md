@@ -19,7 +19,7 @@ Mod para **Mario Kart Wii** con **Retro Rewind** que muestra un video o una foto
 
 ## Instalar
 
-1. Descarga este repositorio (**Code → Download ZIP**) y descomprímelo entero.
+1. Descarga `TrackPreviews-6.14.3.zip` de la [última versión](https://github.com/CyberSG-Zero/track-previews/releases/latest) y descomprímelo entero en una carpeta que vayas a conservar.
 2. Cierra el juego y WheelWizard.
 3. Doble clic en **`Instalar.bat`**. Tarda uno o dos minutos.
 4. Abre el juego desde WheelWizard, con el mod «Track Previews» activado.
