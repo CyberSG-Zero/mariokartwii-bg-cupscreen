@@ -4,3 +4,5 @@
 *.patch text eol=lf
 Code.pul.* binary
 *.png binary
+
+/.github export-ignore

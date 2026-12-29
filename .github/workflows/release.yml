@@ -1,0 +1,19 @@
+# Al subir una etiqueta v*, publica la versión con el .zip que descargan los usuarios.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git archive --format=zip --prefix=TrackPreviews-6.14.3/ -o TrackPreviews-6.14.3.zip HEAD
+          gh release create "$GITHUB_REF_NAME" TrackPreviews-6.14.3.zip --verify-tag \
+            --title "Track Previews ${GITHUB_REF_NAME#v} (Retro Rewind 6.14.3)" --notes-file .github/notas-release.md
