@@ -1,0 +1,120 @@
+diff --git a/GameSource/versions.txt b/GameSource/versions.txt
+index fb2c0a5..2d75735 100644
+--- a/GameSource/versions.txt
++++ b/GameSource/versions.txt
+@@ -345,6 +345,7 @@
+ 808d7bd4-808d7bd7: -0x59e0
+ 808d8d78-808d8d7b: -0x5c20
+ 808d93c8-808d93cb: -0x5DF0
++808d9478-808d949f: -0x5DF0
+ 808d9410-808d941f: -0x5DF0
+ 808d9a58-808d9a98: -0x60f0
+ 808d9bc8-808D9C5F: -0x36c0
+diff --git a/PulsarEngine/Extra/TrackRecorder.cpp b/PulsarEngine/Extra/TrackRecorder.cpp
+new file mode 100644
+index 0000000..698681b
+--- /dev/null
++++ b/PulsarEngine/Extra/TrackRecorder.cpp
+@@ -0,0 +1,62 @@
++#include <kamek.hpp>
++#include <core/rvl/OS/OS.hpp>
++#include <core/rvl/dvd/dvd.hpp>
++#include <MarioKartWii/Race/RaceInfo/RaceInfo.hpp>
++#include <MarioKartWii/UI/Section/SectionMgr.hpp>
++#include <SlotExpansion/CupsConfig.hpp>
++
++// Recording-only build: started with --race-cpu, plays the intro of the track named by
++// /patches/capture.bin (u32 pulsarId) without any UI and reports when it starts and ends.
++namespace Pulsar {
++
++extern u32 sRecorderTrack;
++u32 sRecorderTrack = 0xFFFFFFFF;
++
++static void ReadTrack() {
++    const s32 entryNum = DVD::ConvertPathToEntryNum("/patches/capture.bin");
++    DVD::FileInfo info;
++    if (entryNum < 0 || !DVD::FastOpen(entryNum, &info))
++        return;
++    static u8 raw[0x40];
++    u8 *buffer = reinterpret_cast<u8 *>((reinterpret_cast<u32>(raw) + 0x1F) & ~0x1F);
++    if (DVD::ReadPrio(&info, buffer, 0x20, 0, 2) >= 4)
++        sRecorderTrack = *reinterpret_cast<u32 *>(buffer);
++    DVD::Close(&info);
++    CupsConfig::sInstance->SetSelected(static_cast<PulsarId>(sRecorderTrack));
++    CupsConfig::sInstance->SetWinning(static_cast<PulsarId>(sRecorderTrack));
++    OS::Report("[Recorder] track %03x\n", sRecorderTrack);
++}
++static BootHook ReadTrackHook(ReadTrack, 5);
++
++static void ReportSection() {
++    OS::Report("[Recorder] section %02x\n", SectionMgr::sInstance->curSection->sectionId);
++}
++static SectionLoadHook ReportSectionHook(ReportSection);
++
++static void HideUI() {
++    static u32 lastStage = 0xFFFFFFFF;
++    const Raceinfo *raceinfo = Raceinfo::sInstance;
++    if (raceinfo == nullptr || sRecorderTrack == 0xFFFFFFFF)
++        return;
++    if (raceinfo->stage != lastStage) {
++        lastStage = raceinfo->stage;
++        OS::Report("[Recorder] stage %d winning %03x\n", lastStage, CupsConfig::sInstance->GetWinning());
++    }
++    Section *section = SectionMgr::sInstance->curSection;
++    if (section == nullptr)
++        return;
++    for (u32 i = 0; i < section->layerCount && i < 11; ++i) {
++        Page *page = section->activePages[i];
++        if (page == nullptr)
++            continue;
++        for (u32 j = 0; j < page->controlGroup.controlCount; ++j) {
++            UIControl *control = page->controlGroup.controlArray[j];
++            if (control != nullptr)
++                control->isHidden = true;
++        }
++    }
++}
++static RaceFrameHook HideUIHook(HideUI);
++kmWrite32(0x8060235c, 0x4e800020);  // Page::Draw does nothing: no HUD, titles or fades from pages
++
++}  // namespace Pulsar
+diff --git a/PulsarEngine/SlotExpansion/SlotExpansion.cpp b/PulsarEngine/SlotExpansion/SlotExpansion.cpp
+index 2b17706..8576657 100644
+--- a/PulsarEngine/SlotExpansion/SlotExpansion.cpp
++++ b/PulsarEngine/SlotExpansion/SlotExpansion.cpp
+@@ -125,11 +125,12 @@ kmCall(0x80541bc4, FormatTrackPath);
+ kmWrite32(0x80531fbc, 0x38800000);  // fix incorrect courseId array read
+ kmWrite32(0x805407d4, 0x48000020);  // prevent reuse of szs if same courseId
+ 
++extern u32 sRecorderTrack;  // recording build, see Extra/TrackRecorder.cpp
+ // Fixes GP since it usually uses racedata's courseId which only holds the slot
+ RacedataScenario *UseCorrectCourse(RacedataScenario *scenario) {
+     CupsConfig *cupsConfig = CupsConfig::sInstance;
+ 
+-    cupsConfig->SetWinning(cupsConfig->ConvertTrack_PulsarCupToTrack(cupsConfig->lastSelectedCup, scenario->settings.raceNumber));
++    cupsConfig->SetWinning(static_cast<PulsarId>(sRecorderTrack));
+     scenario->settings.courseId = cupsConfig->GetCorrectTrackSlot();
+     return scenario;
+ };
+diff --git a/PulsarEngine/UI/BootIntoSection.cpp b/PulsarEngine/UI/BootIntoSection.cpp
+index 10113ef..649b6f8 100644
+--- a/PulsarEngine/UI/BootIntoSection.cpp
++++ b/PulsarEngine/UI/BootIntoSection.cpp
+@@ -1,4 +1,5 @@
+ #include <kamek.hpp>
++#include <MarioKartWii/Race/RaceData.hpp>
+ #include <core/rvl/PAD.hpp>
+ #include <core/rvl/KPAD.hpp>
+ #include <core/System/SystemManager.hpp>
+@@ -41,6 +42,11 @@ kmCall(0x800079b0, CheckControllerStrap);
+ 
+ char bootParams[17];
+ SectionId BootIntoSection(const NdevArgsExtractor &extractor) {
++    // Recording build: let the runtime's --race option set up the race and pick the section.
++    extractor.ExtractAllArgs();
++    Racedata::sInstance->menusScenario.settings.gametype = GAMETYPE_CPU_RACE;  // what the intro flyover runs as
++    Racedata::sInstance->menusScenario.players[0].playerType = PLAYER_CPU;  // no local player: the course cameras take over
++    return SECTION_VS_RACE_INTRO;
+     SectionId section = SECTION_NONE;
+     const u8 bootSetting = Settings::Mgr::Get().GetSettingValue(Pulsar::Settings::SETTING_BOOT);
+     u8 license = 0;

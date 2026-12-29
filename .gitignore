@@ -1,0 +1,16 @@
+# Generado en cada equipo: contiene material del juego, no se publica
+/grabadora/
+/grabaciones/
+/capturas/*
+!/capturas/.gitkeep
+/pistas.csv
+/grabadas.txt
+/fallos.txt
+*.bin
+*.tpl
+*.szs
+*.thp
+*.mkv
+*.mp4
+.venv/
+__pycache__/

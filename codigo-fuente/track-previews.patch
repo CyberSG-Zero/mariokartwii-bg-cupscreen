@@ -1,0 +1,266 @@
+diff --git a/GameSource/versions.txt b/GameSource/versions.txt
+index fb2c0a5..2d75735 100644
+--- a/GameSource/versions.txt
++++ b/GameSource/versions.txt
+@@ -345,6 +345,7 @@
+ 808d7bd4-808d7bd7: -0x59e0
+ 808d8d78-808d8d7b: -0x5c20
+ 808d93c8-808d93cb: -0x5DF0
++808d9478-808d949f: -0x5DF0
+ 808d9410-808d941f: -0x5DF0
+ 808d9a58-808d9a98: -0x60f0
+ 808d9bc8-808D9C5F: -0x36c0
+diff --git a/PulsarEngine/SlotExpansion/UI/CourseImagePreview.cpp b/PulsarEngine/SlotExpansion/UI/CourseImagePreview.cpp
+new file mode 100644
+index 0000000..cc62efe
+--- /dev/null
++++ b/PulsarEngine/SlotExpansion/UI/CourseImagePreview.cpp
+@@ -0,0 +1,248 @@
++#include <kamek.hpp>
++#include <core/egg/mem/Heap.hpp>
++#include <core/nw4r/lyt/Material.hpp>
++#include <core/rvl/OS/OS.hpp>
++#include <core/rvl/OS/OSCache.hpp>
++#include <core/rvl/dvd/dvd.hpp>
++#include <core/rvl/tpl.hpp>
++#include <MarioKartWii/Scene/GameScene.hpp>
++#include <MarioKartWii/UI/Page/Menu/CourseSelect.hpp>
++#include <MarioKartWii/UI/Section/SectionMgr.hpp>
++#include <SlotExpansion/CupsConfig.hpp>
++
++// Shows a looping video or a picture of the highlighted track behind the course list.
++// The videos (/patches/tv_<pulsarId>.bin), pictures (/patches/tp_<pulsarId>.tpl) and the "track_preview" pane all come from the
++// "Track Previews" mod, so everything here is inert when that mod is not installed.
++namespace Pulsar {
++namespace UI {
++
++static const u32 PREVIEW_BUFFER_SIZE = 0x30000;  // 832x456 CMPR + header is 0x2E560
++static const s32 PREVIEW_NONE = -1;
++
++// A video is this header followed by frameCount TPLs of frameSize bytes each. Frames are read straight
++// from disc when due, which is only viable because WiiCompiled serves reads from the PC's drive.
++struct VideoHeader {
++    static const u32 fileMagic = 'TPVD';
++    u32 magic;
++    u32 version;
++    u32 frameCount;
++    u32 frameSize;
++    u32 ticksPerFrame;  // in 60ths of a second
++    u32 padding[3];
++};
++static_assert(sizeof(VideoHeader) == 0x20, "VideoHeader");
++
++static const u32 PREVIEW_BUFFER_COUNT = 3;
++static u8 *sPreviewBuffers[PREVIEW_BUFFER_COUNT];
++static DVD::FileInfo sVideoFile;
++static VideoHeader sVideo;
++static bool sVideoPlaying = false;
++static u32 sVideoFrame = 0;
++static u32 sVideoTicks = 0;
++static u32 sPreviewBufferIdx = 0;
++static s32 sPreviewTrack = PREVIEW_NONE;
++static bool sPreviewLoaded = false;
++static bool sPreviewAllocFailed = false;
++
++// Single player menus draw bg.brlyt from the BackModel page (0x5C), multiplayer ones from MenuBG (0x5B).
++static lyt::Pane *GetPreviewPane() {
++    static const PageId bgPages[2] = {PAGE_BACKMODEL, PAGE_MENU_BG};
++    const Section *section = SectionMgr::sInstance->curSection;
++    if (section == nullptr)
++        return nullptr;
++    for (int i = 0; i < 2; ++i) {
++        const Page *page = section->pages[bgPages[i]];
++        if (page == nullptr || page->controlGroup.controlCount == 0)
++            continue;
++        LayoutUIControl *control = static_cast<LayoutUIControl *>(page->controlGroup.controlArray[0]);
++        if (control == nullptr)
++            continue;
++        lyt::Pane *pane = control->layout.GetPaneByName("track_preview");
++        if (pane != nullptr)
++            return pane;
++    }
++    return nullptr;
++}
++
++static void SetPreviewVisible(bool visible) {
++    lyt::Pane *pane = GetPreviewPane();
++    if (pane == nullptr)
++        return;
++    if (visible)
++        pane->flag |= 1;
++    else
++        pane->flag &= ~1;
++    // The spinning 3D model would cover the picture.
++    Page *backModel = SectionMgr::sInstance->curSection->pages[PAGE_BACKMODEL];
++    if (backModel != nullptr && backModel->controlGroup.controlCount > 1)
++        backModel->controlGroup.controlArray[1]->isHidden = visible;
++}
++
++// The buffers live in the menu scene's heap, which dies with the scene; OnInit forgets them.
++static bool AllocPreviewBuffers() {
++    if (sPreviewBuffers[0] != nullptr)
++        return true;
++    if (sPreviewAllocFailed)
++        return false;
++    for (int i = 1; i >= 0; --i) {
++        EGG::Heap *heap = GameScene::GetCurrent()->structsHeaps.heaps[i];
++        if (heap == nullptr)
++            continue;
++        const u16 heapFlags = heap->dameFlag;
++        heap->dameFlag &= ~1;
++        u8 *buffer = nullptr;
++        if (heap->getAllocatableSize(0x20) >= PREVIEW_BUFFER_SIZE * PREVIEW_BUFFER_COUNT)
++            buffer = EGG::Heap::alloc<u8>(PREVIEW_BUFFER_SIZE * PREVIEW_BUFFER_COUNT, 0x20, heap);
++        heap->dameFlag = heapFlags;
++        if (buffer != nullptr) {
++            for (u32 j = 0; j < PREVIEW_BUFFER_COUNT; ++j) sPreviewBuffers[j] = buffer + j * PREVIEW_BUFFER_SIZE;
++            return true;
++        }
++    }
++    OS::Report("[TrackPreview] not enough memory\n");
++    sPreviewAllocFailed = true;
++    return false;
++}
++
++// TPLBind relocates in place without bounds checks, so only accept the exact layout our converter writes.
++static bool IsValidPreview(const u8 *data, u32 size) {
++    const u32 *words = reinterpret_cast<const u32 *>(data);
++    if (size < 0x60 || words[0] != 0x0020af30 || words[1] != 1 || words[2] != 0xC || words[3] != 0x14 || words[4] != 0)
++        return false;
++    const TPLHeader *header = reinterpret_cast<const TPLHeader *>(data + 0x14);
++    const u32 imageSize = (header->width * header->height) / 2;  // CMPR, 4bpp
++    return header->unpacked == 0 && header->format == 14 && header->width != 0 && header->height != 0 && (header->width & 7) == 0 &&
++           (header->height & 7) == 0 && reinterpret_cast<u32>(header->data) == 0x40 && imageSize + 0x40 <= size;
++}
++
++static bool OpenPreviewFile(const char *format, PulsarId id, DVD::FileInfo *info) {
++    char path[0x40];
++    snprintf(path, sizeof(path), format, static_cast<u32>(id));
++    const s32 entryNum = DVD::ConvertPathToEntryNum(path);
++    return entryNum >= 0 && DVD::FastOpen(entryNum, info);
++}
++
++// Reads one TPL and shows it. Buffers rotate because the GPU may still be drawing the previous ones.
++static bool ShowTexture(lyt::Pane *pane, DVD::FileInfo *info, u32 offset, u32 size) {
++    if (size > PREVIEW_BUFFER_SIZE || !AllocPreviewBuffers())
++        return false;
++    const u32 next = (sPreviewBufferIdx + 1) % PREVIEW_BUFFER_COUNT;
++    u8 *buffer = sPreviewBuffers[next];
++    if (DVD::ReadPrio(info, buffer, nw4r::ut::RoundUp(size, 0x20), offset, 2) < static_cast<s32>(size) || !IsValidPreview(buffer, size))
++        return false;
++    OS::DCFlushRange(buffer, size);
++    pane->GetMaterial()->GetTexMapAry()->ReplaceImage(reinterpret_cast<TPLPalettePtr>(buffer));
++    sPreviewBufferIdx = next;
++    return true;
++}
++
++static void StopVideo() {
++    if (sVideoPlaying)
++        DVD::Close(&sVideoFile);
++    sVideoPlaying = false;
++}
++
++static bool ShowVideoFrame(lyt::Pane *pane) {
++    return ShowTexture(pane, &sVideoFile, sizeof(VideoHeader) + sVideoFrame * sVideo.frameSize, sVideo.frameSize);
++}
++
++static bool StartVideo(lyt::Pane *pane, PulsarId id) {
++    if (!OpenPreviewFile("/patches/tv_%03x.bin", id, &sVideoFile))
++        return false;
++    sVideoPlaying = true;
++    sVideoFrame = 0;
++    sVideoTicks = 0;
++    if (AllocPreviewBuffers() && sVideoFile.length > sizeof(VideoHeader)) {
++        // Any buffer that is not on screen can hold the header for a moment.
++        u8 *scratch = sPreviewBuffers[(sPreviewBufferIdx + 1) % PREVIEW_BUFFER_COUNT];
++        if (DVD::ReadPrio(&sVideoFile, scratch, sizeof(VideoHeader), 0, 2) == sizeof(VideoHeader)) {
++            memcpy(&sVideo, scratch, sizeof(VideoHeader));
++            const bool isValid = sVideo.magic == VideoHeader::fileMagic && sVideo.version == 1 && sVideo.frameCount != 0 && sVideo.ticksPerFrame != 0 &&
++                                 sVideo.frameSize != 0 && sVideo.frameSize <= PREVIEW_BUFFER_SIZE && (sVideo.frameSize & 0x1F) == 0 &&
++                                 sVideo.frameCount <= (sVideoFile.length - sizeof(VideoHeader)) / sVideo.frameSize;
++            if (isValid && ShowVideoFrame(pane))
++                return true;
++        }
++    }
++    StopVideo();
++    return false;
++}
++
++static void AdvanceVideo(lyt::Pane *pane) {
++    if (!sVideoPlaying || ++sVideoTicks < sVideo.ticksPerFrame)
++        return;
++    sVideoTicks = 0;
++    if (++sVideoFrame >= sVideo.frameCount)
++        sVideoFrame = 0;
++    if (!ShowVideoFrame(pane))
++        StopVideo();
++}
++
++static bool ShowPicture(lyt::Pane *pane, PulsarId id) {
++    DVD::FileInfo info;
++    if (!OpenPreviewFile("/patches/tp_%03x.tpl", id, &info))
++        return false;
++    const bool isShown = ShowTexture(pane, &info, 0, info.length);
++    DVD::Close(&info);
++    return isShown;
++}
++
++static void UpdatePreview(Pages::CourseSelect *page) {
++    lyt::Pane *pane = GetPreviewPane();
++    if (pane == nullptr || pane->GetMaterial() == nullptr)
++        return;
++    const CupsConfig *cupsConfig = CupsConfig::sInstance;
++    for (int i = 0; i < 4; ++i) {
++        if (!page->CtrlMenuCourseSelectCourse.courseButtons[i].IsSelected())
++            continue;
++        const PulsarId id = cupsConfig->ConvertTrack_PulsarCupToTrack(cupsConfig->lastSelectedCup, i);
++        if (static_cast<s32>(id) != sPreviewTrack) {
++            sPreviewTrack = static_cast<s32>(id);
++            StopVideo();
++            sPreviewLoaded = StartVideo(pane, id) || ShowPicture(pane, id);
++            OS::Report("[TrackPreview] track %03x: %s\n", static_cast<u32>(id), sVideoPlaying ? "video" : sPreviewLoaded ? "picture" : "nothing");
++        } else {
++            AdvanceVideo(pane);
++        }
++        break;
++    }
++    SetPreviewVisible(sPreviewLoaded);
++}
++
++static void HidePreview() {
++    SetPreviewVisible(false);
++    StopVideo();
++    sPreviewTrack = PREVIEW_NONE;
++    sPreviewLoaded = false;
++}
++
++static void CourseSelectOnInit(Pages::CourseSelect *page) {
++    StopVideo();
++    for (u32 i = 0; i < PREVIEW_BUFFER_COUNT; ++i) sPreviewBuffers[i] = nullptr;
++    sPreviewAllocFailed = false;
++    sPreviewTrack = PREVIEW_NONE;
++    sPreviewLoaded = false;
++    page->Pages::CourseSelect::OnInit();
++}
++kmWritePointer(0x808d9478, CourseSelectOnInit);
++
++static void CourseSelectAfterControlUpdate(Pages::CourseSelect *page) {
++    page->Pages::CourseSelect::AfterControlUpdate();
++    UpdatePreview(page);
++}
++kmWritePointer(0x808d949c, CourseSelectAfterControlUpdate);
++
++static void CourseSelectBeforeExitAnimations(Pages::CourseSelect *page) {
++    HidePreview();
++    page->Pages::CourseSelect::BeforeExitAnimations();
++}
++kmWritePointer(0x808d9490, CourseSelectBeforeExitAnimations);
++
++static void CourseSelectOnDeactivate(Pages::CourseSelect *page) {
++    HidePreview();
++    page->Pages::CourseSelect::OnDeactivate();
++}
++kmWritePointer(0x808d9484, CourseSelectOnDeactivate);
++
++}  // namespace UI
++}  // namespace Pulsar
