@@ -41,6 +41,7 @@ Double-click **`Grabar videos.bat`**. It opens each track in a separate copy of 
 - It needs Windows 11 or a recent Windows 10, because of how it captures the window.
 - Do not open the game or put the PC to sleep while it records.
 - Your installation and save are not touched. Afterwards you can delete the `grabadora` folder; use File Explorer for that.
+- **Do not share the `grabadora` folder**: it contains a copy of your save, including your game profile.
 
 For some tracks only, from a terminal: `"Grabar videos.bat" 148 149`. The IDs are in `pistas.csv`, created on the first run. Add `--carrera` to record a piece of a race instead of the intro.
 

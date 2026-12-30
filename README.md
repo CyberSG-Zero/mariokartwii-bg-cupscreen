@@ -41,6 +41,7 @@ Doble clic en **`Grabar videos.bat`**. Abre cada pista en una copia aparte del j
 - Necesita Windows 11 o un Windows 10 reciente, por la captura de ventanas.
 - No abras el juego ni suspendas el equipo mientras graba.
 - Tu instalación y tu partida no se tocan. Al terminar puedes borrar la carpeta `grabadora`: bórrala desde el Explorador.
+- **No compartas la carpeta `grabadora`**: contiene una copia de tu partida, con tu perfil del juego.
 
 Para algunas pistas, desde una terminal: `"Grabar videos.bat" 148 149`. Los ID están en `pistas.csv`, que se crea la primera vez. Con `--carrera` graba un trozo de carrera en vez de la presentación.
 
